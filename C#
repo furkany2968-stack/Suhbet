@@ -1,0 +1,88 @@
+using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+
+Console.OutputEncoding = Encoding.UTF8;
+Console.InputEncoding = Encoding.UTF8;
+
+const int port = 5000;
+var clients = new ConcurrentDictionary<TcpClient, StreamWriter>();
+var broadcastLock = new SemaphoreSlim(1, 1);
+var listener = new TcpListener(IPAddress.Any, port);
+
+listener.Start();
+Console.WriteLine($"Sunucu {port} portunda başlatıldı. Bağlantılar bekleniyor...");
+
+while (true)
+{
+    var client = await listener.AcceptTcpClientAsync();
+    _ = HandleClientAsync(client);
+}
+
+async Task HandleClientAsync(TcpClient client)
+{
+    string userName = "Misafir";
+
+    using (client)
+    using (var stream = client.GetStream())
+    using (var reader = new StreamReader(stream, Encoding.UTF8))
+    using (var writer = new StreamWriter(stream, new UTF8Encoding(false)) { AutoFlush = true })
+    {
+        try
+        {
+            // İlk satır kullanıcı adı olarak alınır
+            string? receivedName = await reader.ReadLineAsync();
+            if (!string.IsNullOrWhiteSpace(receivedName))
+                userName = receivedName.Trim();
+
+            clients.TryAdd(client, writer);
+            Console.WriteLine($"[+] {userName} bağlandı.");
+            await BroadcastAsync($"* {userName} sohbete katıldı.", client);
+
+            while (await reader.ReadLineAsync() is { } message)
+            {
+                if (string.IsNullOrWhiteSpace(message)) continue;
+
+                string formatted = $"{userName}: {message}";
+                Console.WriteLine(formatted);
+                await BroadcastAsync(formatted, client);
+            }
+        }
+        catch (IOException)
+        {
+            // İstemci bağlantısı beklenmedik şekilde koptu
+        }
+        finally
+        {
+            clients.TryRemove(client, out _);
+            Console.WriteLine($"[-] {userName} ayrıldı.");
+            await BroadcastAsync($"* {userName} sohbetten ayrıldı.");
+        }
+    }
+}
+
+async Task BroadcastAsync(string message, TcpClient? sender = null)
+{
+    await broadcastLock.WaitAsync();
+    try
+    {
+        foreach (var (client, writer) in clients)
+        {
+            if (client == sender) continue;
+
+            try
+            {
+                await writer.WriteLineAsync(message);
+            }
+            catch
+            {
+                clients.TryRemove(client, out _);
+            }
+        }
+    }
+    finally
+    {
+        broadcastLock.Release();
+    }
+}
