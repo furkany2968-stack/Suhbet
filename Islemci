@@ -1,0 +1,62 @@
+using System.Net.Sockets;
+using System.Text;
+
+Console.OutputEncoding = Encoding.UTF8;
+Console.InputEncoding = Encoding.UTF8;
+
+const string serverIp = "127.0.0.1";
+const int port = 5000;
+
+Console.Write("Kullanıcı adınız: ");
+string userName = Console.ReadLine()?.Trim() ?? "";
+if (string.IsNullOrEmpty(userName)) userName = "Misafir";
+
+using var client = new TcpClient();
+try
+{
+    await client.ConnectAsync(serverIp, port);
+}
+catch (SocketException)
+{
+    Console.WriteLine("Sunucuya bağlanılamadı. Sunucunun çalıştığından emin olun.");
+    return;
+}
+
+using var stream = client.GetStream();
+using var reader = new StreamReader(stream, Encoding.UTF8);
+using var writer = new StreamWriter(stream, new UTF8Encoding(false)) { AutoFlush = true };
+using var cts = new CancellationTokenSource();
+
+await writer.WriteLineAsync(userName);
+Console.WriteLine("Sunucuya bağlanıldı. Çıkmak için '/cikis' yazın.\n");
+
+// Gelen mesajları arka planda dinle
+var receiveTask = Task.Run(async () =>
+{
+    try
+    {
+        while (await reader.ReadLineAsync(cts.Token) is { } incoming)
+        {
+            Console.WriteLine(incoming);
+        }
+    }
+    catch (OperationCanceledException) { }
+    catch (IOException)
+    {
+        Console.WriteLine("Sunucu bağlantısı kesildi.");
+    }
+});
+
+// Mesaj gönderme döngüsü
+while (true)
+{
+    string? message = Console.ReadLine();
+    if (message is null || message.Equals("/cikis", StringComparison.OrdinalIgnoreCase))
+        break;
+
+    if (!string.IsNullOrWhiteSpace(message))
+        await writer.WriteLineAsync(message);
+}
+
+cts.Cancel();
+await receiveTask;
